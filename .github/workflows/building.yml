@@ -1,0 +1,65 @@
+name: Build Wheels
+
+on: [workflow_call, workflow_dispatch]
+
+jobs:
+  build_wheels:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+        python-version: ['3.13']
+        torch-version: ['2.8.0']
+        cuda-version: ['cu128']
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Free up disk space
+        run: |
+          echo "Disk before:"; df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          echo "Disk after:"; df -h /
+        shell: bash
+
+      - name: Install CUDA ${{ matrix.cuda-version }}
+        run: bash .github/workflows/cuda/${{ runner.os }}.sh ${{ matrix.cuda-version }}
+        shell: bash
+
+      - name: Install PyTorch ${{ matrix.torch-version }}+${{ matrix.cuda-version }}
+        run: |
+          pip install torch==${{ matrix.torch-version }} --extra-index-url https://download.pytorch.org/whl/${{ matrix.cuda-version }}
+          python -c "import torch; print('PyTorch:', torch.__version__, '| CUDA:', torch.version.cuda)"
+        shell: bash
+
+      - name: Install build dependencies
+        run: |
+          pip install --upgrade setuptools
+          pip install wheel ninja "Cython>=0.29.37" numpy
+        shell: bash
+
+      - name: Build wheel
+        run: |
+          source .github/workflows/cuda/${{ runner.os }}-env.sh ${{ matrix.cuda-version }}
+          # Focused arch list (Ampere/Hopper/Blackwell + PTX) to keep runner build time sane.
+          export TORCH_CUDA_ARCH_LIST="8.0;8.6;9.0;12.0+PTX"
+          FORCE_CUDA=1 IGNORE_TORCH_VER=1 MAX_JOBS=2 python setup.py bdist_wheel --dist-dir=dist
+        shell: bash
+
+      - name: Test wheel (native extension present)
+        run: |
+          cd dist && ls -lah
+          python -c "import zipfile, glob; z = zipfile.ZipFile(glob.glob('*.whl')[0]); assert any(n.endswith('_C.so') for n in z.namelist()), 'native _C.so missing from wheel'; print('OK: kaolin._C present in wheel')"
+        shell: bash
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compiled_wheels_python${{ matrix.python-version }}-${{ matrix.os }}-${{ matrix.torch-version }}-${{ matrix.cuda-version }}
+          path: dist/*.whl
