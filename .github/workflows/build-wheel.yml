@@ -1,14 +1,19 @@
-name: Build Wheels
+name: Build Wheel
 
-on: [workflow_call, workflow_dispatch]
+on:
+  push:
+    tags: ['wheel-*']
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
 
 jobs:
-  build_wheels:
-    runs-on: ${{ matrix.os }}
+  build_wheel:
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04]
         python-version: ['3.13']
         torch-version: ['2.8.0']
         cuda-version: ['cu128']
@@ -30,7 +35,7 @@ jobs:
         shell: bash
 
       - name: Install CUDA ${{ matrix.cuda-version }}
-        run: bash .github/workflows/cuda/${{ runner.os }}.sh ${{ matrix.cuda-version }}
+        run: bash .github/workflows/cuda/Linux.sh ${{ matrix.cuda-version }}
         shell: bash
 
       - name: Install PyTorch ${{ matrix.torch-version }}+${{ matrix.cuda-version }}
@@ -47,9 +52,8 @@ jobs:
 
       - name: Build wheel
         run: |
-          source .github/workflows/cuda/${{ runner.os }}-env.sh ${{ matrix.cuda-version }}
-          # Focused arch list (Ampere/Hopper/Blackwell + PTX) to keep runner build time sane.
-          export TORCH_CUDA_ARCH_LIST="8.0;8.6;9.0;12.0+PTX"
+          source .github/workflows/cuda/Linux-env.sh ${{ matrix.cuda-version }}
+          export TORCH_CUDA_ARCH_LIST="8.0;8.6;8.9;9.0;10.0;12.0+PTX"
           FORCE_CUDA=1 IGNORE_TORCH_VER=1 MAX_JOBS=2 python setup.py bdist_wheel --dist-dir=dist
         shell: bash
 
@@ -61,5 +65,15 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: compiled_wheels_python${{ matrix.python-version }}-${{ matrix.os }}-${{ matrix.torch-version }}-${{ matrix.cuda-version }}
+          name: compiled_wheel_python${{ matrix.python-version }}-${{ matrix.torch-version }}-${{ matrix.cuda-version }}
           path: dist/*.whl
+
+      - name: Publish to GitHub Release
+        if: ${{ startsWith(github.ref, 'refs/tags/') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/*.whl \
+            --title "${GITHUB_REF_NAME}" \
+            --notes "kaolin ${{ matrix.cuda-version }} wheel for Python ${{ matrix.python-version }}, torch ${{ matrix.torch-version }}. Arch: 8.0;8.6;8.9;9.0;10.0;12.0+PTX."
+        shell: bash
